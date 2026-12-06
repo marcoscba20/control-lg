@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- El televisor se controla en la red local por ws:// (puerto 3000) y http
+     (descripción UPnP), que no usan TLS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

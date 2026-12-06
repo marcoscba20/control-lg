@@ -9,7 +9,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.controllg.remote"
+        applicationId = "com.micasa.control"
         minSdk = 24
         targetSdk = 35
         versionCode = 1

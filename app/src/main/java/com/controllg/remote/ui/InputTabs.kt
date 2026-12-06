@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.controllg.remote.Key
 import com.controllg.remote.RemoteViewModel
 import kotlin.math.roundToInt
 
@@ -171,9 +172,9 @@ fun TouchpadTab(vm: RemoteViewModel) {
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            RemoteKey({ vm.button("BACK") }, icon = Icons.AutoMirrored.Filled.ArrowBack, caption = "Atrás", size = 52.dp)
+            RemoteKey({ vm.press(Key.BACK) }, icon = Icons.AutoMirrored.Filled.ArrowBack, caption = "Atrás", size = 52.dp)
             RemoteKey({ vm.pointerClick() }, label = "Clic", caption = "OK", size = 52.dp, color = KeySurfaceHigh)
-            RemoteKey({ vm.button("HOME") }, icon = Icons.Default.Home, caption = "Inicio", size = 52.dp)
+            RemoteKey({ vm.press(Key.HOME) }, icon = Icons.Default.Home, caption = "Inicio", size = 52.dp)
         }
         Spacer(Modifier.height(4.dp))
     }

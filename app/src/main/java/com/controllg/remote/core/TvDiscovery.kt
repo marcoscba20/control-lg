@@ -13,7 +13,9 @@ import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.net.URL
 
-data class FoundTv(val host: String, val name: String)
+enum class Brand { LG, ANDROID_TV }
+
+data class FoundTv(val host: String, val name: String, val brand: Brand = Brand.LG)
 
 /** Busca televisores LG webOS en la red local mediante SSDP (UPnP). */
 object TvDiscovery {

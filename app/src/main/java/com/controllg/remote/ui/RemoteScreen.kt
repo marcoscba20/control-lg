@@ -78,29 +78,34 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.controllg.remote.Key
 import com.controllg.remote.RemoteViewModel
+import com.controllg.remote.core.Brand
 import com.controllg.remote.TvApp
 import com.controllg.remote.TvInput
 
-private enum class Tab(val label: String, val icon: ImageVector) {
+private enum class Tab(val label: String, val icon: ImageVector, val lgOnly: Boolean = false) {
     Control("Control", Icons.Default.SettingsRemote),
     Apps("Apps", Icons.Default.Apps),
-    Inputs("Entradas", Icons.Default.Input),
+    Inputs("Entradas", Icons.Default.Input, lgOnly = true),
     Keyboard("Teclado", Icons.Default.Keyboard),
-    Touchpad("Puntero", Icons.Default.TouchApp),
+    Touchpad("Puntero", Icons.Default.TouchApp, lgOnly = true),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RemoteScreen(
     vm: RemoteViewModel,
+    brand: Brand,
     tvName: String,
     apps: List<TvApp>,
     inputs: List<TvInput>,
     snackbar: SnackbarHostState,
     onChangeTv: () -> Unit,
 ) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = Tab.entries.filter { brand == Brand.LG || !it.lgOnly }
+    var tab by rememberSaveable(brand) { mutableIntStateOf(0) }
+    if (tab >= tabs.size) tab = 0
     var menu by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -125,7 +130,7 @@ fun RemoteScreen(
         },
         bottomBar = {
             NavigationBar {
-                Tab.entries.forEachIndexed { i, t ->
+                tabs.forEachIndexed { i, t ->
                     NavigationBarItem(
                         selected = tab == i,
                         onClick = { tab = i },
@@ -139,9 +144,9 @@ fun RemoteScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            when (Tab.entries[tab]) {
-                Tab.Control -> ControlTab(vm)
-                Tab.Apps -> AppsTab(apps, onLaunch = vm::launchApp, onReload = vm::loadApps)
+            when (tabs[tab]) {
+                Tab.Control -> ControlTab(vm, brand)
+                Tab.Apps -> AppsTab(apps, brand, onLaunch = vm::launchApp, onReload = vm::loadApps)
                 Tab.Inputs -> InputsTab(inputs, onSwitch = vm::switchInput, onLiveTv = vm::liveTv, onReload = vm::loadInputs)
                 Tab.Keyboard -> KeyboardTab(vm)
                 Tab.Touchpad -> TouchpadTab(vm)
@@ -153,7 +158,7 @@ fun RemoteScreen(
 // ------------------------------------------------------------------ Control
 
 @Composable
-private fun ControlTab(vm: RemoteViewModel) {
+private fun ControlTab(vm: RemoteViewModel, brand: Brand) {
     var numbers by remember { mutableStateOf(false) }
 
     Column(
@@ -165,48 +170,57 @@ private fun ControlTab(vm: RemoteViewModel) {
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            RemoteKey(vm::powerOff, icon = Icons.Default.PowerSettingsNew, caption = "Apagar", color = PowerRed)
+            RemoteKey(
+                vm::powerOff,
+                icon = Icons.Default.PowerSettingsNew,
+                caption = if (brand == Brand.LG) "Apagar" else "Encender/Apagar",
+                color = PowerRed,
+            )
             RemoteKey({ numbers = true }, icon = Icons.Default.Dialpad, caption = "Números")
-            RemoteKey({ vm.button("INFO") }, icon = Icons.Default.Info, caption = "Info")
-            RemoteKey({ vm.button("MENU") }, icon = Icons.Default.Settings, caption = "Ajustes")
+            if (brand == Brand.LG) {
+                RemoteKey({ vm.press(Key.INFO) }, icon = Icons.Default.Info, caption = "Info")
+            } else {
+                RemoteKey({ vm.press(Key.INPUT) }, icon = Icons.Default.Input, caption = "Entrada")
+            }
+            RemoteKey({ vm.press(Key.MENU) }, icon = Icons.Default.Settings, caption = "Ajustes")
         }
 
-        DPad(onKey = vm::button)
+        DPad(onKey = vm::press)
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            RemoteKey({ vm.button("BACK") }, icon = Icons.AutoMirrored.Filled.ArrowBack, caption = "Atrás")
-            RemoteKey({ vm.button("HOME") }, icon = Icons.Default.Home, caption = "Inicio")
-            RemoteKey({ vm.button("EXIT") }, label = "EXIT", caption = "Salir")
+            RemoteKey({ vm.press(Key.BACK) }, icon = Icons.AutoMirrored.Filled.ArrowBack, caption = "Atrás")
+            RemoteKey({ vm.press(Key.HOME) }, icon = Icons.Default.Home, caption = "Inicio")
+            RemoteKey({ vm.press(Key.EXIT) }, label = "EXIT", caption = "Salir")
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            Rocker("VOL", onUp = vm::volumeUp, onDown = vm::volumeDown)
-            RemoteKey(vm::mute, icon = Icons.AutoMirrored.Filled.VolumeOff, caption = "Silencio")
-            Rocker("CH", onUp = vm::channelUp, onDown = vm::channelDown)
+            Rocker("VOL", onUp = { vm.press(Key.VOL_UP) }, onDown = { vm.press(Key.VOL_DOWN) })
+            RemoteKey({ vm.press(Key.MUTE) }, icon = Icons.AutoMirrored.Filled.VolumeOff, caption = "Silencio")
+            Rocker("CH", onUp = { vm.press(Key.CH_UP) }, onDown = { vm.press(Key.CH_DOWN) })
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            RemoteKey({ vm.button("REWIND") }, icon = Icons.Default.FastRewind, size = 48.dp)
-            RemoteKey({ vm.button("PLAY") }, icon = Icons.Default.PlayArrow, size = 48.dp)
-            RemoteKey({ vm.button("PAUSE") }, icon = Icons.Default.Pause, size = 48.dp)
-            RemoteKey({ vm.button("STOP") }, icon = Icons.Default.Stop, size = 48.dp)
-            RemoteKey({ vm.button("FASTFORWARD") }, icon = Icons.Default.FastForward, size = 48.dp)
+            RemoteKey({ vm.press(Key.REWIND) }, icon = Icons.Default.FastRewind, size = 48.dp)
+            RemoteKey({ vm.press(Key.PLAY) }, icon = Icons.Default.PlayArrow, size = 48.dp)
+            RemoteKey({ vm.press(Key.PAUSE) }, icon = Icons.Default.Pause, size = 48.dp)
+            RemoteKey({ vm.press(Key.STOP) }, icon = Icons.Default.Stop, size = 48.dp)
+            RemoteKey({ vm.press(Key.FAST_FORWARD) }, icon = Icons.Default.FastForward, size = 48.dp)
         }
 
         Row(horizontalArrangement = Arrangement.Center) {
-            ColorKey(Color(0xFFE53935), "Rojo") { vm.button("RED") }
-            ColorKey(Color(0xFF43A047), "Verde") { vm.button("GREEN") }
-            ColorKey(Color(0xFFFDD835), "Amarillo") { vm.button("YELLOW") }
-            ColorKey(Color(0xFF1E88E5), "Azul") { vm.button("BLUE") }
+            ColorKey(Color(0xFFE53935), "Rojo") { vm.press(Key.RED) }
+            ColorKey(Color(0xFF43A047), "Verde") { vm.press(Key.GREEN) }
+            ColorKey(Color(0xFFFDD835), "Amarillo") { vm.press(Key.YELLOW) }
+            ColorKey(Color(0xFF1E88E5), "Azul") { vm.press(Key.BLUE) }
         }
         Spacer(Modifier.height(8.dp))
     }
 
-    if (numbers) NumberPadDialog(onKey = vm::button, onDismiss = { numbers = false })
+    if (numbers) NumberPadDialog(onKey = vm::press, showExtras = brand == Brand.LG, onDismiss = { numbers = false })
 }
 
 @Composable
-private fun DPad(onKey: (String) -> Unit) {
+private fun DPad(onKey: (Key) -> Unit) {
     Box(
         Modifier
             .size(230.dp)
@@ -214,11 +228,11 @@ private fun DPad(onKey: (String) -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         val arrow = 62.dp
-        RemoteKey({ onKey("UP") }, Modifier.align(Alignment.TopCenter).padding(top = 6.dp), icon = Icons.Default.KeyboardArrowUp, size = arrow, color = Color.Transparent)
-        RemoteKey({ onKey("DOWN") }, Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp), icon = Icons.Default.KeyboardArrowDown, size = arrow, color = Color.Transparent)
-        RemoteKey({ onKey("LEFT") }, Modifier.align(Alignment.CenterStart).padding(start = 6.dp), icon = Icons.Default.KeyboardArrowLeft, size = arrow, color = Color.Transparent)
-        RemoteKey({ onKey("RIGHT") }, Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), icon = Icons.Default.KeyboardArrowRight, size = arrow, color = Color.Transparent)
-        RemoteKey({ onKey("ENTER") }, label = "OK", size = 88.dp, color = KeySurfaceHigh)
+        RemoteKey({ onKey(Key.UP) }, Modifier.align(Alignment.TopCenter).padding(top = 6.dp), icon = Icons.Default.KeyboardArrowUp, size = arrow, color = Color.Transparent)
+        RemoteKey({ onKey(Key.DOWN) }, Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp), icon = Icons.Default.KeyboardArrowDown, size = arrow, color = Color.Transparent)
+        RemoteKey({ onKey(Key.LEFT) }, Modifier.align(Alignment.CenterStart).padding(start = 6.dp), icon = Icons.Default.KeyboardArrowLeft, size = arrow, color = Color.Transparent)
+        RemoteKey({ onKey(Key.RIGHT) }, Modifier.align(Alignment.CenterEnd).padding(end = 6.dp), icon = Icons.Default.KeyboardArrowRight, size = arrow, color = Color.Transparent)
+        RemoteKey({ onKey(Key.OK) }, label = "OK", size = 88.dp, color = KeySurfaceHigh)
     }
 }
 
@@ -235,18 +249,19 @@ private fun Rocker(label: String, onUp: () -> Unit, onDown: () -> Unit) {
 }
 
 @Composable
-private fun NumberPadDialog(onKey: (String) -> Unit, onDismiss: () -> Unit) {
+private fun NumberPadDialog(onKey: (Key) -> Unit, showExtras: Boolean, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
         title = { Text("Números") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("-", "0", "LIST")).forEach { row ->
+                val last = if (showExtras) listOf("-", "0", "Lista") else listOf("0")
+                listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), last).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         row.forEach { k ->
-                            val name = when (k) { "-" -> "DASH"; else -> k }
-                            RemoteKey({ onKey(name) }, label = if (k == "LIST") "Lista" else k, size = 58.dp)
+                            val key = when (k) { "-" -> Key.DASH; "Lista" -> Key.LIST; else -> Key.valueOf("D$k") }
+                            RemoteKey({ onKey(key) }, label = k, size = 58.dp)
                         }
                     }
                 }
@@ -258,7 +273,7 @@ private fun NumberPadDialog(onKey: (String) -> Unit, onDismiss: () -> Unit) {
 // ------------------------------------------------------------------ Apps
 
 @Composable
-private fun AppsTab(apps: List<TvApp>, onLaunch: (String) -> Unit, onReload: () -> Unit) {
+private fun AppsTab(apps: List<TvApp>, brand: Brand, onLaunch: (String) -> Unit, onReload: () -> Unit) {
     if (apps.isEmpty()) {
         EmptyState("Cargando apps…", onReload)
         return
@@ -267,7 +282,7 @@ private fun AppsTab(apps: List<TvApp>, onLaunch: (String) -> Unit, onReload: () 
         "netflix", "youtube.leanback.v4", "amazon", "com.disney.disneyplus-prod",
         "com.hbo.hbomax", "spotify-beehive", "com.webos.app.livetv", "com.webos.app.browser",
     )
-    val favorites = favoriteIds.mapNotNull { id -> apps.firstOrNull { it.id == id } }
+    val favorites = if (brand == Brand.LG) favoriteIds.mapNotNull { id -> apps.firstOrNull { it.id == id } } else emptyList()
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(104.dp),
@@ -280,7 +295,9 @@ private fun AppsTab(apps: List<TvApp>, onLaunch: (String) -> Unit, onReload: () 
             item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Favoritas") }
             items(favorites, key = { "fav_" + it.id }) { AppTile(it, highlight = true, onLaunch) }
         }
-        item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Todas las apps") }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            SectionTitle(if (brand == Brand.LG) "Todas las apps" else "Apps (deben estar instaladas en el TV)")
+        }
         items(apps, key = { it.id }) { AppTile(it, highlight = false, onLaunch) }
     }
 }

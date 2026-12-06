@@ -33,6 +33,8 @@ sealed interface ConnState {
     data class Connecting(val host: String) : ConnState
     /** El televisor muestra la solicitud de emparejamiento: hay que aceptarla con el control. */
     data class WaitingForPairing(val host: String) : ConnState
+    /** Android TV: el televisor muestra un código que hay que escribir en el teléfono. */
+    data class WaitingForCode(val host: String) : ConnState
     data class Connected(val host: String) : ConnState
     data class Failed(val host: String, val message: String) : ConnState
 }

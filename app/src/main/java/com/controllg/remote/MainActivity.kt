@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
                 val waking by vm.waking.collectAsStateWithLifecycle()
                 val apps by vm.apps.collectAsStateWithLifecycle()
                 val inputs by vm.inputs.collectAsStateWithLifecycle()
+                val brand by vm.brand.collectAsStateWithLifecycle()
                 val snackbar = remember { SnackbarHostState() }
 
                 LaunchedEffect(Unit) {
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
                 if (state is ConnState.Connected) {
                     RemoteScreen(
                         vm = vm,
+                        brand = brand,
                         tvName = saved?.name ?: (state as ConnState.Connected).host,
                         apps = apps,
                         inputs = inputs,
@@ -65,7 +67,8 @@ class MainActivity : ComponentActivity() {
                             scanning = scanning,
                             waking = waking,
                             onScan = vm::scan,
-                            onConnect = { host, name -> vm.connect(host, name) },
+                            onConnect = { host, name, b -> vm.connect(host, name, b) },
+                            onSubmitCode = vm::submitPairingCode,
                             onPowerOn = vm::powerOn,
                             onCancel = vm::disconnect,
                             onForget = vm::changeTv,
@@ -88,7 +91,7 @@ class MainActivity : ComponentActivity() {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN -> {
                     if (event.action == KeyEvent.ACTION_DOWN) {
-                        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) vm.volumeUp() else vm.volumeDown()
+                        vm.press(if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) Key.VOL_UP else Key.VOL_DOWN)
                     }
                     return true
                 }

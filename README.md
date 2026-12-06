@@ -1,7 +1,18 @@
-# Control LG — control remoto Android para televisores LG webOS
+# Control LG — control remoto Android para televisores LG y TCL
 
-App nativa (Kotlin + Jetpack Compose) que controla un televisor LG con webOS
-(modelos 2014 en adelante) por Wi-Fi, en la misma red local.
+App nativa (Kotlin + Jetpack Compose) que controla por Wi-Fi, en la misma red local:
+- televisores **LG con webOS** (modelos 2014 en adelante);
+- televisores **TCL con Android TV / Google TV** (y otras marcas con Android TV:
+  Sony, Philips, Xiaomi, Hisense, Chromecast con Google TV…).
+
+## TCL / Android TV
+- La búsqueda encuentra el TV automáticamente (mDNS), o se elige "TCL / Android TV" al conectar por IP.
+- La primera vez el televisor muestra un **código de 6 caracteres**: se escribe en el teléfono.
+- Funciones: control completo (flechas, OK, atrás, inicio, volumen, canales, reproducción,
+  colores, números, entrada, encender/apagar), apps habituales (Netflix, YouTube,
+  Prime Video, Disney+, Max, Spotify…) y teclado. El puntero y la lista de entradas son sólo para LG.
+- Protocolo "Android TV Remote v2" (el de la app Google TV): TLS con certificado de
+  cliente en los puertos 6467 (emparejamiento) y 6466 (control).
 
 ## Funciones
 - **Búsqueda automática** del televisor en la red (SSDP) o conexión por IP.

@@ -3,36 +3,68 @@ package com.controllg.remote
 import android.app.Application
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.controllg.remote.core.Brand
 import com.controllg.remote.core.ConnState
 import com.controllg.remote.core.FoundTv
 import com.controllg.remote.core.TvDiscovery
+import com.controllg.remote.core.TvException
 import com.controllg.remote.core.WakeOnLan
 import com.controllg.remote.core.WebOsClient
+import com.controllg.remote.core.atv.AndroidTvClient
+import com.controllg.remote.core.atv.AtvCertificate
+import com.controllg.remote.core.atv.AtvKeys
+import com.controllg.remote.core.atv.NeedsPairingException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 data class TvApp(val id: String, val title: String)
 data class TvInput(val id: String, val label: String, val connected: Boolean)
 
+/** Botones del control, comunes a ambas marcas. */
+enum class Key {
+    UP, DOWN, LEFT, RIGHT, OK, BACK, HOME, EXIT, MENU, INFO, INPUT, GUIDE,
+    VOL_UP, VOL_DOWN, MUTE, CH_UP, CH_DOWN,
+    PLAY, PAUSE, STOP, REWIND, FAST_FORWARD,
+    RED, GREEN, YELLOW, BLUE,
+    D0, D1, D2, D3, D4, D5, D6, D7, D8, D9, DASH, LIST,
+}
+
 class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val client = WebOsClient()
     private val store = TvStore(app)
-
-    val connState: StateFlow<ConnState> = client.state
+    private val lg = WebOsClient()
+    private val atv = AndroidTvClient(
+        certificate = { atvCert },
+        clientName = "Control LG (${Build.MODEL})",
+    )
+    private val atvCert: AtvCertificate by lazy { AtvCertificate.loadOrCreate(app.filesDir) }
 
     private val _savedTv = MutableStateFlow(store.load())
     val savedTv: StateFlow<SavedTv?> = _savedTv.asStateFlow()
+
+    /** Marca del televisor activo (el último con el que se intentó conectar). */
+    private val _brand = MutableStateFlow(_savedTv.value?.brand ?: Brand.LG)
+    val brand: StateFlow<Brand> = _brand.asStateFlow()
+
+    val connState: StateFlow<ConnState> =
+        combine(_brand, lg.state, atv.state) { b, l, a -> if (b == Brand.LG) l else a }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, ConnState.Disconnected)
 
     private val _found = MutableStateFlow<List<FoundTv>>(emptyList())
     val found: StateFlow<List<FoundTv>> = _found.asStateFlow()
@@ -53,26 +85,30 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private var connectJob: Job? = null
+    private var pendingName: String? = null
 
     init {
         // Si hay un TV guardado, MainActivity.onStart() reconecta; si no, buscamos en la red.
         if (_savedTv.value == null) scan()
     }
 
-    // ------------------------------------------------------------ conexión
+    // ------------------------------------------------------------ búsqueda
 
     fun scan() {
         if (_scanning.value) return
         viewModelScope.launch {
             _scanning.value = true
-            val wifi = getApplication<Application>().applicationContext
-                .getSystemService(Context.WIFI_SERVICE) as WifiManager
-            val lock = wifi.createMulticastLock("lgremote-ssdp").apply { setReferenceCounted(false) }
+            val ctx = getApplication<Application>().applicationContext
+            val wifi = ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val lock = wifi.createMulticastLock("lgremote-discovery").apply { setReferenceCounted(false) }
             try {
                 lock.acquire()
-                _found.value = TvDiscovery.search()
+                val lgTvs = async { runCatching { TvDiscovery.search() }.getOrDefault(emptyList()) }
+                val androidTvs = async { runCatching { AtvDiscovery(ctx).search() }.getOrDefault(emptyList()) }
+                val all = androidTvs.await() + lgTvs.await()
+                _found.value = all.distinctBy { it.host }
             } catch (e: Exception) {
-                say("No se pudo buscar en la red: ${e.message}")
+                if (e !is CancellationException) say("No se pudo buscar en la red: ${e.message}")
             } finally {
                 runCatching { lock.release() }
                 _scanning.value = false
@@ -80,18 +116,53 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun connect(host: String, name: String = host, silent: Boolean = false) {
+    // ------------------------------------------------------------ conexión
+
+    fun connect(host: String, name: String = host, brand: Brand, silent: Boolean = false) {
         val cleanHost = host.trim()
         if (cleanHost.isEmpty()) return
         connectJob?.cancel()
+        // Cerramos la conexión de la otra marca, si la hubiera.
+        if (brand == Brand.LG) atv.disconnect() else lg.disconnect()
+        _brand.value = brand
         connectJob = viewModelScope.launch {
             try {
-                val key = client.connect(cleanHost, store.clientKey(cleanHost))
-                store.save(cleanHost, name, key)
+                when (brand) {
+                    Brand.LG -> {
+                        val key = lg.connect(cleanHost, store.clientKey(cleanHost))
+                        store.save(cleanHost, name, brand, key)
+                    }
+                    Brand.ANDROID_TV -> {
+                        try {
+                            atv.connect(cleanHost)
+                        } catch (e: NeedsPairingException) {
+                            if (silent) return@launch
+                            pendingName = name
+                            atv.startPairing(cleanHost) // el TV muestra el código
+                            return@launch
+                        }
+                        store.save(cleanHost, name, brand, null)
+                    }
+                }
                 _savedTv.value = store.load()
                 onConnected(cleanHost)
             } catch (e: Exception) {
-                if (!silent && e !is kotlinx.coroutines.CancellationException) say(e.message ?: "Error al conectar")
+                if (!silent && e !is CancellationException) say(e.message ?: "Error al conectar")
+            }
+        }
+    }
+
+    /** Android TV: envía el código que aparece en la pantalla del televisor. */
+    fun submitPairingCode(code: String) {
+        val state = connState.value as? ConnState.WaitingForCode ?: return
+        viewModelScope.launch {
+            try {
+                atv.finishPairing(code)
+                store.save(state.host, pendingName ?: state.host, Brand.ANDROID_TV, null)
+                _savedTv.value = store.load()
+                onConnected(state.host)
+            } catch (e: Exception) {
+                if (e !is CancellationException) say(e.message ?: "Error de emparejamiento")
             }
         }
     }
@@ -99,14 +170,17 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun reconnectIfNeeded() {
         val saved = _savedTv.value ?: return
         when (connState.value) {
-            is ConnState.Connected, is ConnState.Connecting, is ConnState.WaitingForPairing -> Unit
-            else -> connect(saved.host, saved.name, silent = true)
+            is ConnState.Connected, is ConnState.Connecting,
+            is ConnState.WaitingForPairing, is ConnState.WaitingForCode,
+            -> Unit
+            else -> connect(saved.host, saved.name, saved.brand, silent = true)
         }
     }
 
     fun disconnect() {
         connectJob?.cancel()
-        client.disconnect()
+        lg.disconnect()
+        atv.disconnect()
     }
 
     /** Desconecta y vuelve a la pantalla de búsqueda. */
@@ -120,79 +194,129 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun onConnected(host: String) {
-        // Guardamos las MAC para poder encender el TV después (Wake-on-LAN).
-        runCatching {
-            val info = client.request("com.webos.service.connectionmanager/getinfo")
-            val macs = listOf("wiredInfo", "wifiInfo").mapNotNull { iface ->
-                info.optJSONObject(iface)?.optString("macAddress")?.let { WakeOnLan.normalizeMac(it) }
+        when (_brand.value) {
+            Brand.LG -> {
+                // Guardamos las MAC para poder encender el TV después (Wake-on-LAN).
+                runCatching {
+                    val info = lg.request("com.webos.service.connectionmanager/getinfo")
+                    val macs = listOf("wiredInfo", "wifiInfo").mapNotNull { iface ->
+                        info.optJSONObject(iface)?.optString("macAddress")?.let { WakeOnLan.normalizeMac(it) }
+                    }
+                    if (macs.isNotEmpty()) store.saveMac(host, macs.joinToString(","))
+                }
+                loadApps()
+                loadInputs()
             }
-            if (macs.isNotEmpty()) {
-                store.saveMac(host, macs.joinToString(","))
-                _savedTv.value = store.load()
+            Brand.ANDROID_TV -> {
+                atv.lastMac?.let { WakeOnLan.normalizeMac(it) }?.let { store.saveMac(host, it) }
+                _apps.value = ANDROID_TV_APPS
+                _inputs.value = emptyList()
             }
         }
-        loadApps()
-        loadInputs()
+        _savedTv.value = store.load()
     }
 
     // ------------------------------------------------------------ encendido
 
-    fun powerOff() = ssap("system/turnOff")
+    fun powerOff() {
+        when (_brand.value) {
+            Brand.LG -> ssap("system/turnOff")
+            Brand.ANDROID_TV -> atvKey(AtvKeys.POWER)
+        }
+    }
 
     fun powerOn() {
         val saved = _savedTv.value
         val macs = saved?.mac?.split(",")?.filter { it.isNotBlank() }.orEmpty()
-        if (saved == null || macs.isEmpty()) {
-            say("Primero conéctate una vez con el TV encendido para guardar su dirección MAC")
-            return
-        }
+        if (saved == null) return
         if (_waking.value) return
         viewModelScope.launch {
             _waking.value = true
             try {
+                // Android TV en reposo suele seguir en la red: basta con conectar y pulsar POWER.
+                if (saved.brand == Brand.ANDROID_TV && tryConnectQuietly(saved)) {
+                    atvKey(AtvKeys.POWER)
+                    return@launch
+                }
+                if (macs.isEmpty()) {
+                    say("Primero conéctate una vez con el TV encendido para guardar su dirección MAC")
+                    return@launch
+                }
                 macs.forEach { WakeOnLan.wake(it, saved.host) }
                 say("Encendiendo el televisor…")
-                // El TV tarda unos segundos en aceptar conexiones.
                 repeat(10) {
                     delay(2500)
-                    if (client.isConnected) return@launch
-                    runCatching {
-                        val key = client.connect(saved.host, store.clientKey(saved.host))
-                        store.save(saved.host, saved.name, key)
-                        onConnected(saved.host)
-                    }
-                    if (client.isConnected) return@launch
+                    if (tryConnectQuietly(saved)) return@launch
                     macs.forEach { WakeOnLan.wake(it, saved.host) }
                 }
-                say("El televisor no respondió. Activa \"Encender con Wi-Fi\" en su configuración.")
+                say("El televisor no respondió. Activa el encendido por red (Wi-Fi) en su configuración.")
             } finally {
                 _waking.value = false
             }
         }
     }
 
-    // ------------------------------------------------------------ control
+    private suspend fun tryConnectQuietly(saved: SavedTv): Boolean {
+        _brand.value = saved.brand
+        if (connState.value is ConnState.Connected) return true
+        return runCatching {
+            when (saved.brand) {
+                Brand.LG -> {
+                    val key = lg.connect(saved.host, store.clientKey(saved.host))
+                    store.save(saved.host, saved.name, saved.brand, key)
+                }
+                Brand.ANDROID_TV -> atv.connect(saved.host)
+            }
+            onConnected(saved.host)
+        }.isSuccess
+    }
 
-    fun button(name: String) {
+    // ------------------------------------------------------------ teclas
+
+    fun press(key: Key) {
+        when (_brand.value) {
+            Brand.LG -> pressLg(key)
+            Brand.ANDROID_TV -> ATV_KEYS[key]?.let { atvKey(it) }
+        }
+    }
+
+    private fun pressLg(key: Key) {
+        when (key) {
+            Key.VOL_UP -> ssap("audio/volumeUp")
+            Key.VOL_DOWN -> ssap("audio/volumeDown")
+            Key.CH_UP -> ssap("tv/channelUp")
+            Key.CH_DOWN -> ssap("tv/channelDown")
+            else -> LG_KEYS[key]?.let { lgButton(it) }
+        }
+    }
+
+    private fun lgButton(name: String) {
         try {
-            if (!client.button(name)) say("No se pudo enviar el botón")
+            if (!lg.button(name)) say("No se pudo enviar el botón")
         } catch (e: Exception) {
             say(e.message ?: "Error")
         }
     }
 
-    fun volumeUp() = ssap("audio/volumeUp")
-    fun volumeDown() = ssap("audio/volumeDown")
-    fun mute() = button("MUTE")
-    fun channelUp() = ssap("tv/channelUp")
-    fun channelDown() = ssap("tv/channelDown")
+    private fun atvKey(code: Int) {
+        try {
+            atv.key(code)
+        } catch (e: Exception) {
+            say(e.message ?: "Error")
+            reconnectIfNeeded()
+        }
+    }
 
     // ------------------------------------------------------------ apps y entradas
 
     fun loadApps() {
+        if (_brand.value == Brand.ANDROID_TV) {
+            _apps.value = ANDROID_TV_APPS
+            return
+        }
         viewModelScope.launch {
             runCatching {
-                val res = client.request("com.webos.applicationManager/listLaunchPoints")
+                val res = lg.request("com.webos.applicationManager/listLaunchPoints")
                 val arr = res.optJSONArray("launchPoints")
                 _apps.value = buildList {
                     if (arr != null) for (i in 0 until arr.length()) {
@@ -205,12 +329,23 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun launchApp(id: String) = ssap("system.launcher/launch", JSONObject().put("id", id))
+    fun launchApp(id: String) {
+        when (_brand.value) {
+            Brand.LG -> ssap("system.launcher/launch", JSONObject().put("id", id))
+            Brand.ANDROID_TV -> try {
+                // id es un enlace (https://…) o un nombre de paquete.
+                atv.launch(if (id.contains("://")) id else "market://launch?id=$id")
+            } catch (e: Exception) {
+                say(e.message ?: "Error")
+            }
+        }
+    }
 
     fun loadInputs() {
+        if (_brand.value != Brand.LG) return
         viewModelScope.launch {
             runCatching {
-                val res = client.request("tv/getExternalInputList")
+                val res = lg.request("tv/getExternalInputList")
                 val arr = res.optJSONArray("devices")
                 _inputs.value = buildList {
                     if (arr != null) for (i in 0 until arr.length()) {
@@ -231,28 +366,44 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun sendText(text: String) {
         if (text.isEmpty()) return
-        ssap("com.webos.service.ime/insertText", JSONObject().put("text", text).put("replace", 0))
+        when (_brand.value) {
+            Brand.LG -> ssap("com.webos.service.ime/insertText", JSONObject().put("text", text).put("replace", 0))
+            Brand.ANDROID_TV -> try {
+                atv.text(text)
+            } catch (e: Exception) {
+                say(e.message ?: "Error")
+            }
+        }
     }
 
-    fun sendEnter() = ssap("com.webos.service.ime/sendEnterKey")
+    fun sendEnter() {
+        when (_brand.value) {
+            Brand.LG -> ssap("com.webos.service.ime/sendEnterKey")
+            Brand.ANDROID_TV -> atvKey(AtvKeys.ENTER)
+        }
+    }
 
-    fun sendBackspace(count: Int = 1) =
-        ssap("com.webos.service.ime/deleteCharacters", JSONObject().put("count", count))
+    fun sendBackspace(count: Int = 1) {
+        when (_brand.value) {
+            Brand.LG -> ssap("com.webos.service.ime/deleteCharacters", JSONObject().put("count", count))
+            Brand.ANDROID_TV -> repeat(count) { atvKey(AtvKeys.DEL) }
+        }
+    }
 
-    // ------------------------------------------------------------ puntero
+    // ------------------------------------------------------------ puntero (sólo LG)
 
-    fun pointerMove(dx: Int, dy: Int) = runCatching { client.move(dx, dy) }
-    fun pointerClick() = runCatching { client.click() }
-    fun pointerScroll(dy: Int) = runCatching { client.scroll(0, dy) }
+    fun pointerMove(dx: Int, dy: Int) = runCatching { lg.move(dx, dy) }
+    fun pointerClick() = runCatching { lg.click() }
+    fun pointerScroll(dy: Int) = runCatching { lg.scroll(0, dy) }
 
     // ------------------------------------------------------------ util
 
     private fun ssap(uri: String, payload: JSONObject? = null) {
         viewModelScope.launch {
             try {
-                client.request(uri, payload)
+                lg.request(uri, payload)
             } catch (e: Exception) {
-                if (e !is kotlinx.coroutines.CancellationException) say(e.message ?: "Error")
+                if (e !is CancellationException) say(e.message ?: "Error")
             }
         }
     }
@@ -262,6 +413,49 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        client.disconnect()
+        lg.disconnect()
+        atv.close()
+    }
+
+    companion object {
+        private val LG_KEYS = mapOf(
+            Key.UP to "UP", Key.DOWN to "DOWN", Key.LEFT to "LEFT", Key.RIGHT to "RIGHT",
+            Key.OK to "ENTER", Key.BACK to "BACK", Key.HOME to "HOME", Key.EXIT to "EXIT",
+            Key.MENU to "MENU", Key.INFO to "INFO", Key.GUIDE to "GUIDE", Key.MUTE to "MUTE",
+            Key.PLAY to "PLAY", Key.PAUSE to "PAUSE", Key.STOP to "STOP",
+            Key.REWIND to "REWIND", Key.FAST_FORWARD to "FASTFORWARD",
+            Key.RED to "RED", Key.GREEN to "GREEN", Key.YELLOW to "YELLOW", Key.BLUE to "BLUE",
+            Key.D0 to "0", Key.D1 to "1", Key.D2 to "2", Key.D3 to "3", Key.D4 to "4",
+            Key.D5 to "5", Key.D6 to "6", Key.D7 to "7", Key.D8 to "8", Key.D9 to "9",
+            Key.DASH to "DASH", Key.LIST to "LIST",
+        )
+
+        private val ATV_KEYS = mapOf(
+            Key.UP to AtvKeys.UP, Key.DOWN to AtvKeys.DOWN, Key.LEFT to AtvKeys.LEFT, Key.RIGHT to AtvKeys.RIGHT,
+            Key.OK to AtvKeys.CENTER, Key.BACK to AtvKeys.BACK, Key.HOME to AtvKeys.HOME, Key.EXIT to AtvKeys.BACK,
+            Key.MENU to AtvKeys.SETTINGS, Key.INFO to AtvKeys.INFO, Key.INPUT to AtvKeys.TV_INPUT,
+            Key.GUIDE to AtvKeys.GUIDE, Key.LIST to AtvKeys.TV,
+            Key.VOL_UP to AtvKeys.VOLUME_UP, Key.VOL_DOWN to AtvKeys.VOLUME_DOWN, Key.MUTE to AtvKeys.VOLUME_MUTE,
+            Key.CH_UP to AtvKeys.CHANNEL_UP, Key.CH_DOWN to AtvKeys.CHANNEL_DOWN,
+            Key.PLAY to AtvKeys.MEDIA_PLAY, Key.PAUSE to AtvKeys.MEDIA_PAUSE, Key.STOP to AtvKeys.MEDIA_STOP,
+            Key.REWIND to AtvKeys.MEDIA_REWIND, Key.FAST_FORWARD to AtvKeys.MEDIA_FAST_FORWARD,
+            Key.RED to AtvKeys.RED, Key.GREEN to AtvKeys.GREEN, Key.YELLOW to AtvKeys.YELLOW, Key.BLUE to AtvKeys.BLUE,
+        ) + (0..9).associate { Key.valueOf("D$it") to AtvKeys.D0 + it }
+
+        /** Apps habituales en Google TV / Android TV (se abren por enlace o por paquete). */
+        val ANDROID_TV_APPS = listOf(
+            TvApp("https://www.netflix.com/title", "Netflix"),
+            TvApp("https://www.youtube.com", "YouTube"),
+            TvApp("https://app.primevideo.com", "Prime Video"),
+            TvApp("https://www.disneyplus.com", "Disney+"),
+            TvApp("https://play.max.com", "Max"),
+            TvApp("com.spotify.tv.android", "Spotify"),
+            TvApp("com.cbs.ott", "Paramount+"),
+            TvApp("com.apple.atve.androidtv.appletv", "Apple TV"),
+            TvApp("com.google.android.youtube.tvmusic", "YouTube Music"),
+            TvApp("com.plexapp.android", "Plex"),
+            TvApp("com.google.android.tv", "TV en vivo"),
+            TvApp("com.android.vending", "Play Store"),
+        )
     }
 }

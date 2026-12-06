@@ -1,4 +1,4 @@
-# Control LG — control remoto Android para televisores LG y TCL
+# Mi Casa — control remoto Android para los televisores de la casa (LG y TCL)
 
 App nativa (Kotlin + Jetpack Compose) que controla por Wi-Fi, en la misma red local:
 - televisores **LG con webOS** (modelos 2014 en adelante);
@@ -15,6 +15,8 @@ App nativa (Kotlin + Jetpack Compose) que controla por Wi-Fi, en la misma red lo
   cliente en los puertos 6467 (emparejamiento) y 6466 (control).
 
 ## Funciones
+- **Varios televisores**: lista "Mis televisores" con nombre editable (Living, Dormitorio…);
+  se cambia de uno a otro tocando el nombre del TV en la barra superior.
 - **Búsqueda automática** del televisor en la red (SSDP) o conexión por IP.
 - **Emparejamiento**: la primera vez el TV pide confirmación; la clave queda guardada.
 - **Control**: apagar, encender (Wake-on-LAN), flechas/OK, atrás, inicio, salir,
@@ -36,7 +38,7 @@ App nativa (Kotlin + Jetpack Compose) que controla por Wi-Fi, en la misma red lo
 ### Opción B — GitHub Actions (sin instalar nada)
 1. Subir esta carpeta a un repositorio de GitHub.
 2. El flujo `.github/workflows/build-apk.yml` compila automáticamente.
-3. En la pestaña **Actions** → la última ejecución → descargar `ControlLG-apk`.
+3. En la pestaña **Actions** → la última ejecución → descargar `MiCasa-apk`.
 4. Copiar `app-debug.apk` al teléfono e instalarlo (permitir "orígenes desconocidos").
 
 ### Opción C — línea de comandos

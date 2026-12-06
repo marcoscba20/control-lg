@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "ControlLG"
+rootProject.name = "MiCasa"
 include(":app")

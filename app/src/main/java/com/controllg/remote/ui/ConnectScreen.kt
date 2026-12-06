@@ -36,6 +36,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
@@ -50,20 +56,25 @@ import com.controllg.remote.core.FoundTv
 @Composable
 fun ConnectScreen(
     state: ConnState,
-    saved: SavedTv?,
+    savedTvs: List<SavedTv>,
+    current: SavedTv?,
     found: List<FoundTv>,
     scanning: Boolean,
     waking: Boolean,
     onScan: () -> Unit,
     onConnect: (host: String, name: String, brand: Brand) -> Unit,
     onSubmitCode: (String) -> Unit,
-    onPowerOn: () -> Unit,
+    onPowerOn: (host: String) -> Unit,
     onCancel: () -> Unit,
-    onForget: () -> Unit,
+    onRename: (host: String, name: String) -> Unit,
+    onRemove: (host: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var manualIp by rememberSaveable { mutableStateOf("") }
     var manualBrand by rememberSaveable { mutableStateOf(Brand.LG) }
+    var renaming by remember { mutableStateOf<SavedTv?>(null) }
+    var removing by remember { mutableStateOf<SavedTv?>(null) }
+    val savedHosts = savedTvs.map { it.host }.toSet()
     val busy = state is ConnState.Connecting || state is ConnState.WaitingForPairing
 
     Column(
@@ -73,46 +84,33 @@ fun ConnectScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text("Control LG", style = MaterialTheme.typography.headlineMedium)
+        Text("Mi Casa", style = MaterialTheme.typography.headlineMedium)
         Text(
-            "Conecta el teléfono a tu televisor LG (webOS) o TCL (Android TV / Google TV) en la misma red Wi-Fi.",
+            if (savedTvs.isEmpty()) "Agrega tus televisores LG (webOS) o TCL (Android TV / Google TV). El teléfono tiene que estar en la misma red Wi-Fi."
+            else "Elige un televisor o agrega otro.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        if (saved != null) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Último televisor", style = MaterialTheme.typography.labelMedium)
-                    Text("${saved.name}  ·  ${saved.host}", style = MaterialTheme.typography.titleMedium)
-                    Text(brandLabel(saved.brand), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (state is ConnState.Failed) {
-                        Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = { onConnect(saved.host, saved.name, saved.brand) }, enabled = !busy && !waking) {
-                            Text("Conectar")
-                        }
-                        OutlinedButton(
-                            onClick = onPowerOn,
-                            enabled = !busy && !waking && (saved.mac != null || saved.brand == Brand.ANDROID_TV),
-                        ) {
-                            if (waking) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Default.PowerSettingsNew, null, Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text("Encender")
-                        }
-                        TextButton(onClick = onForget, enabled = !busy) { Text("Olvidar") }
-                    }
-                }
+        if (savedTvs.isNotEmpty()) {
+            Text("Mis televisores", style = MaterialTheme.typography.titleMedium)
+            savedTvs.forEach { tv ->
+                SavedTvCard(
+                    tv = tv,
+                    isCurrent = tv.host == current?.host,
+                    error = (state as? ConnState.Failed)?.takeIf { it.host == tv.host }?.message,
+                    enabled = !busy && !waking,
+                    waking = waking && tv.host == current?.host,
+                    onConnect = { onConnect(tv.host, tv.name, tv.brand) },
+                    onPowerOn = { onPowerOn(tv.host) },
+                    onRename = { renaming = tv },
+                    onRemove = { removing = tv },
+                )
             }
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Televisores en la red", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text(if (savedTvs.isEmpty()) "Televisores en la red" else "Agregar televisor", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (scanning) {
                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             } else {
@@ -144,7 +142,7 @@ fun ConnectScreen(
                     Column {
                         Text(tv.name, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "${brandLabel(tv.brand)}  ·  ${tv.host}",
+                            "${brandLabel(tv.brand)}  ·  ${tv.host}" + if (tv.host in savedHosts) "  ·  ya agregado" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -191,6 +189,19 @@ fun ConnectScreen(
                 "Energía > \"Encender con Wi-Fi\" o \"Modo de espera en red\", según el modelo).",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    renaming?.let { tv ->
+        RenameDialog(tv, onDismiss = { renaming = null }, onSave = { onRename(tv.host, it); renaming = null })
+    }
+    removing?.let { tv ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Eliminar \"${tv.name}\"") },
+            text = { Text("Se borra de la lista. Para volver a usarlo habrá que agregarlo y emparejarlo de nuevo.") },
+            confirmButton = { TextButton(onClick = { onRemove(tv.host); removing = null }) { Text("Eliminar") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancelar") } },
         )
     }
 
@@ -245,4 +256,85 @@ fun ConnectScreen(
 fun brandLabel(brand: Brand) = when (brand) {
     Brand.LG -> "LG webOS"
     Brand.ANDROID_TV -> "TCL / Android TV"
+}
+
+@Composable
+private fun SavedTvCard(
+    tv: SavedTv,
+    isCurrent: Boolean,
+    error: String?,
+    enabled: Boolean,
+    waking: Boolean,
+    onConnect: () -> Unit,
+    onPowerOn: () -> Unit,
+    onRename: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (isCurrent) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+        ),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Tv, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(tv.name, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "${brandLabel(tv.brand)}  ·  ${tv.host}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Opciones") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Cambiar nombre") }, onClick = { menu = false; onRename() })
+                        DropdownMenuItem(text = { Text("Eliminar") }, onClick = { menu = false; onRemove() })
+                    }
+                }
+            }
+            if (error != null) {
+                Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onConnect, enabled = enabled) { Text("Conectar") }
+                OutlinedButton(
+                    onClick = onPowerOn,
+                    enabled = enabled && (tv.mac != null || tv.brand == Brand.ANDROID_TV),
+                ) {
+                    if (waking) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.PowerSettingsNew, null, Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Encender")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RenameDialog(tv: SavedTv, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var name by rememberSaveable(tv.host) { mutableStateOf(tv.name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Nombre del televisor") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(30) },
+                singleLine = true,
+                label = { Text("Ej.: Living, Dormitorio") },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (name.isNotBlank()) onSave(name) }),
+            )
+        },
+        confirmButton = { TextButton(onClick = { onSave(name) }, enabled = name.isNotBlank()) { Text("Guardar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
 }

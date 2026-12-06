@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
                 val apps by vm.apps.collectAsStateWithLifecycle()
                 val inputs by vm.inputs.collectAsStateWithLifecycle()
                 val brand by vm.brand.collectAsStateWithLifecycle()
+                val savedTvs by vm.savedTvs.collectAsStateWithLifecycle()
                 val snackbar = remember { SnackbarHostState() }
 
                 LaunchedEffect(Unit) {
@@ -50,6 +51,10 @@ class MainActivity : ComponentActivity() {
                         vm = vm,
                         brand = brand,
                         tvName = saved?.name ?: (state as ConnState.Connected).host,
+                        currentHost = saved?.host,
+                        savedTvs = savedTvs,
+                        onSwitch = vm::switchTo,
+                        onRename = vm::renameTv,
                         apps = apps,
                         inputs = inputs,
                         snackbar = snackbar,
@@ -62,7 +67,8 @@ class MainActivity : ComponentActivity() {
                     ) { padding ->
                         ConnectScreen(
                             state = state,
-                            saved = saved,
+                            savedTvs = savedTvs,
+                            current = saved,
                             found = found,
                             scanning = scanning,
                             waking = waking,
@@ -71,7 +77,8 @@ class MainActivity : ComponentActivity() {
                             onSubmitCode = vm::submitPairingCode,
                             onPowerOn = vm::powerOn,
                             onCancel = vm::disconnect,
-                            onForget = vm::changeTv,
+                            onRename = vm::renameTv,
+                            onRemove = vm::removeTv,
                             modifier = Modifier.fillMaxSize().padding(padding),
                         )
                     }

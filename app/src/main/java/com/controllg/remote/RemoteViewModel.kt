@@ -51,12 +51,17 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val lg = WebOsClient()
     private val atv = AndroidTvClient(
         certificate = { atvCert },
-        clientName = "Control LG (${Build.MODEL})",
+        clientName = "Mi Casa (${Build.MODEL})",
     )
     private val atvCert: AtvCertificate by lazy { AtvCertificate.loadOrCreate(app.filesDir) }
 
-    private val _savedTv = MutableStateFlow(store.load())
+    /** Televisor elegido (null = pantalla para elegir/agregar). */
+    private val _savedTv = MutableStateFlow(store.current())
     val savedTv: StateFlow<SavedTv?> = _savedTv.asStateFlow()
+
+    /** Todos los televisores de la casa. */
+    private val _savedTvs = MutableStateFlow(store.all())
+    val savedTvs: StateFlow<List<SavedTv>> = _savedTvs.asStateFlow()
 
     /** Marca del televisor activo (el último con el que se intentó conectar). */
     private val _brand = MutableStateFlow(_savedTv.value?.brand ?: Brand.LG)
@@ -144,7 +149,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                         store.save(cleanHost, name, brand, null)
                     }
                 }
-                _savedTv.value = store.load()
+                refreshedCurrent()
                 onConnected(cleanHost)
             } catch (e: Exception) {
                 if (!silent && e !is CancellationException) say(e.message ?: "Error al conectar")
@@ -159,7 +164,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 atv.finishPairing(code)
                 store.save(state.host, pendingName ?: state.host, Brand.ANDROID_TV, null)
-                _savedTv.value = store.load()
+                refreshedCurrent()
                 onConnected(state.host)
             } catch (e: Exception) {
                 if (e !is CancellationException) say(e.message ?: "Error de emparejamiento")
@@ -186,11 +191,37 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     /** Desconecta y vuelve a la pantalla de búsqueda. */
     fun changeTv() {
         disconnect()
-        store.forgetCurrent()
-        _savedTv.value = null
+        store.setCurrent(null)
+        refreshedCurrent()
         _apps.value = emptyList()
         _inputs.value = emptyList()
         scan()
+    }
+
+    /** Cambia directamente a otro televisor guardado. */
+    fun switchTo(tv: SavedTv) {
+        if (tv.host == _savedTv.value?.host && connState.value is ConnState.Connected) return
+        _apps.value = emptyList()
+        _inputs.value = emptyList()
+        store.setCurrent(tv.host)
+        refreshedCurrent()
+        connect(tv.host, tv.name, tv.brand)
+    }
+
+    fun renameTv(host: String, name: String) {
+        store.rename(host, name)
+        refreshedCurrent()
+    }
+
+    fun removeTv(host: String) {
+        if (_savedTv.value?.host == host) disconnect()
+        store.remove(host)
+        refreshedCurrent()
+    }
+
+    private fun refreshedCurrent(): SavedTv? {
+        _savedTvs.value = store.all()
+        return store.current().also { _savedTv.value = it }
     }
 
     private suspend fun onConnected(host: String) {
@@ -213,7 +244,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 _inputs.value = emptyList()
             }
         }
-        _savedTv.value = store.load()
+        refreshedCurrent()
     }
 
     // ------------------------------------------------------------ encendido
@@ -225,13 +256,16 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun powerOn() {
-        val saved = _savedTv.value
+    fun powerOn(host: String? = _savedTv.value?.host) {
+        val saved = _savedTvs.value.firstOrNull { it.host == host }
         val macs = saved?.mac?.split(",")?.filter { it.isNotBlank() }.orEmpty()
         if (saved == null) return
         if (_waking.value) return
         viewModelScope.launch {
             _waking.value = true
+            if (saved.brand == Brand.LG) atv.disconnect() else lg.disconnect()
+            store.setCurrent(saved.host)
+            refreshedCurrent()
             try {
                 // Android TV en reposo suele seguir en la red: basta con conectar y pulsar POWER.
                 if (saved.brand == Brand.ANDROID_TV && tryConnectQuietly(saved)) {

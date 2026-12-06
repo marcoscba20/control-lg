@@ -48,6 +48,9 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -80,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.controllg.remote.Key
 import com.controllg.remote.RemoteViewModel
+import com.controllg.remote.SavedTv
 import com.controllg.remote.core.Brand
 import com.controllg.remote.TvApp
 import com.controllg.remote.TvInput
@@ -98,6 +102,10 @@ fun RemoteScreen(
     vm: RemoteViewModel,
     brand: Brand,
     tvName: String,
+    currentHost: String?,
+    savedTvs: List<SavedTv>,
+    onSwitch: (SavedTv) -> Unit,
+    onRename: (host: String, name: String) -> Unit,
     apps: List<TvApp>,
     inputs: List<TvInput>,
     snackbar: SnackbarHostState,
@@ -107,22 +115,69 @@ fun RemoteScreen(
     var tab by rememberSaveable(brand) { mutableIntStateOf(0) }
     if (tab >= tabs.size) tab = 0
     var menu by remember { mutableStateOf(false) }
+    var tvMenu by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    val current = savedTvs.firstOrNull { it.host == currentHost }
+
+    if (renaming && current != null) {
+        RenameDialog(current, onDismiss = { renaming = false }, onSave = { onRename(current.host, it); renaming = false })
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(10.dp).background(Color(0xFF4CAF50), CircleShape))
-                        Spacer(Modifier.width(10.dp))
-                        Text(tvName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // Tocar el nombre abre la lista para cambiar de televisor.
+                    Box {
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { tvMenu = true }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(10.dp).background(Color(0xFF4CAF50), CircleShape))
+                            Spacer(Modifier.width(10.dp))
+                            Text(tvName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Default.ArrowDropDown, "Cambiar de televisor")
+                        }
+                        DropdownMenu(expanded = tvMenu, onDismissRequest = { tvMenu = false }) {
+                            savedTvs.forEach { tv ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(tv.name)
+                                            Text(
+                                                brandLabel(tv.brand),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (tv.host == currentHost) Icons.Default.CheckCircle else Icons.Default.Tv,
+                                            null,
+                                            tint = if (tv.host == currentHost) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                    onClick = { tvMenu = false; onSwitch(tv) },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Agregar televisor…") },
+                                leadingIcon = { Icon(Icons.Default.Add, null) },
+                                onClick = { tvMenu = false; onChangeTv() },
+                            )
+                        }
                     }
                 },
                 actions = {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Más opciones") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Cambiar nombre") }, onClick = { menu = false; renaming = true })
+                        DropdownMenuItem(text = { Text("Mis televisores") }, onClick = { menu = false; onChangeTv() })
                         DropdownMenuItem(text = { Text("Desconectar") }, onClick = { menu = false; vm.disconnect() })
-                        DropdownMenuItem(text = { Text("Cambiar de televisor") }, onClick = { menu = false; onChangeTv() })
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),

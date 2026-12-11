@@ -151,7 +151,8 @@ class TvStore(context: Context) {
         val arr = runCatching { JSONArray(prefs.getString("tvs", null) ?: "[]") }.getOrDefault(JSONArray())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val host = o.optString("host").ifBlank { continue }
+            val host = o.optString("host")
+            if (host.isBlank()) continue
             old += host to o.optString("name").ifBlank { host }
         }
         val oldCurrent = prefs.getString("host", null)

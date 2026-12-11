@@ -63,18 +63,21 @@ fun ConnectScreen(
     waking: Boolean,
     onScan: () -> Unit,
     onConnect: (host: String, name: String, brand: Brand) -> Unit,
+    onConnectFound: (FoundTv) -> Unit,
+    onConnectSaved: (id: String) -> Unit,
     onSubmitCode: (String) -> Unit,
-    onPowerOn: (host: String) -> Unit,
+    onPowerOn: (id: String) -> Unit,
     onCancel: () -> Unit,
-    onRename: (host: String, name: String) -> Unit,
-    onRemove: (host: String) -> Unit,
+    onRename: (id: String, name: String) -> Unit,
+    onRemove: (id: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var manualIp by rememberSaveable { mutableStateOf("") }
     var manualBrand by rememberSaveable { mutableStateOf(Brand.LG) }
     var renaming by remember { mutableStateOf<SavedTv?>(null) }
     var removing by remember { mutableStateOf<SavedTv?>(null) }
-    val savedHosts = savedTvs.map { it.host }.toSet()
+    // Un TV de la búsqueda "ya está agregado" si coincide su uuid o su IP con uno guardado.
+    fun isSaved(f: FoundTv) = savedTvs.any { s -> (f.uuid != null && s.uuid == f.uuid) || s.host == f.host }
     val busy = state is ConnState.Connecting || state is ConnState.WaitingForPairing
 
     Column(
@@ -97,12 +100,12 @@ fun ConnectScreen(
             savedTvs.forEach { tv ->
                 SavedTvCard(
                     tv = tv,
-                    isCurrent = tv.host == current?.host,
-                    error = (state as? ConnState.Failed)?.takeIf { it.host == tv.host }?.message,
+                    isCurrent = tv.id == current?.id,
+                    error = (state as? ConnState.Failed)?.takeIf { tv.id == current?.id && it.host == tv.host }?.message,
                     enabled = !busy && !waking,
-                    waking = waking && tv.host == current?.host,
-                    onConnect = { onConnect(tv.host, tv.name, tv.brand) },
-                    onPowerOn = { onPowerOn(tv.host) },
+                    waking = waking && tv.id == current?.id,
+                    onConnect = { onConnectSaved(tv.id) },
+                    onPowerOn = { onPowerOn(tv.id) },
                     onRename = { renaming = tv },
                     onRemove = { removing = tv },
                 )
@@ -134,7 +137,7 @@ fun ConnectScreen(
             Card(
                 Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !busy) { onConnect(tv.host, tv.name, tv.brand) },
+                    .clickable(enabled = !busy) { onConnectFound(tv) },
             ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Tv, null, tint = MaterialTheme.colorScheme.primary)
@@ -142,7 +145,7 @@ fun ConnectScreen(
                     Column {
                         Text(tv.name, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "${brandLabel(tv.brand)}  ·  ${tv.host}" + if (tv.host in savedHosts) "  ·  ya agregado" else "",
+                            "${brandLabel(tv.brand)}  ·  ${tv.host}" + if (isSaved(tv)) "  ·  ya agregado" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -193,14 +196,14 @@ fun ConnectScreen(
     }
 
     renaming?.let { tv ->
-        RenameDialog(tv, onDismiss = { renaming = null }, onSave = { onRename(tv.host, it); renaming = null })
+        RenameDialog(tv, onDismiss = { renaming = null }, onSave = { onRename(tv.id, it); renaming = null })
     }
     removing?.let { tv ->
         AlertDialog(
             onDismissRequest = { removing = null },
             title = { Text("Eliminar \"${tv.name}\"") },
             text = { Text("Se borra de la lista. Para volver a usarlo habrá que agregarlo y emparejarlo de nuevo.") },
-            confirmButton = { TextButton(onClick = { onRemove(tv.host); removing = null }) { Text("Eliminar") } },
+            confirmButton = { TextButton(onClick = { onRemove(tv.id); removing = null }) { Text("Eliminar") } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancelar") } },
         )
     }
@@ -283,7 +286,7 @@ private fun SavedTvCard(
                 Column(Modifier.weight(1f)) {
                     Text(tv.name, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "${brandLabel(tv.brand)}  ·  ${tv.host}",
+                        "${brandLabel(tv.brand)}  ·  ${tv.host.ifBlank { "IP desconocida" }}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -320,7 +323,7 @@ private fun SavedTvCard(
 
 @Composable
 fun RenameDialog(tv: SavedTv, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-    var name by rememberSaveable(tv.host) { mutableStateOf(tv.name) }
+    var name by rememberSaveable(tv.id) { mutableStateOf(tv.name) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Nombre del televisor") },

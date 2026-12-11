@@ -20,6 +20,7 @@ import com.controllg.remote.core.atv.NeedsPairingException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,7 +91,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private var connectJob: Job? = null
-    private var pendingName: String? = null
+
+    /** Emparejamiento Android TV en curso: [id] null = televisor nuevo. */
+    private data class PendingPair(val id: String?, val host: String, val name: String)
+    private var pending: PendingPair? = null
 
     init {
         // Si hay un TV guardado, MainActivity.onStart() reconecta; si no, buscamos en la red.
@@ -102,70 +106,195 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     fun scan() {
         if (_scanning.value) return
         viewModelScope.launch {
-            _scanning.value = true
-            val ctx = getApplication<Application>().applicationContext
-            val wifi = ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            val lock = wifi.createMulticastLock("lgremote-discovery").apply { setReferenceCounted(false) }
             try {
-                lock.acquire()
-                val lgTvs = async { runCatching { TvDiscovery.search() }.getOrDefault(emptyList()) }
-                val androidTvs = async { runCatching { AtvDiscovery(ctx).search() }.getOrDefault(emptyList()) }
-                val all = androidTvs.await() + lgTvs.await()
-                _found.value = all.distinctBy { it.host }
+                discover()
             } catch (e: Exception) {
                 if (e !is CancellationException) say("No se pudo buscar en la red: ${e.message}")
-            } finally {
-                runCatching { lock.release() }
-                _scanning.value = false
             }
         }
     }
 
+    /** Busca televisores LG (SSDP) y Android TV (mDNS) en la red local. */
+    private suspend fun discover(): List<FoundTv> {
+        val ctx = getApplication<Application>().applicationContext
+        val wifi = ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val lock = wifi.createMulticastLock("lgremote-discovery").apply { setReferenceCounted(false) }
+        _scanning.value = true
+        try {
+            lock.acquire()
+            val all = coroutineScope {
+                val lgTvs = async { runCatching { TvDiscovery.search() }.getOrDefault(emptyList()) }
+                val androidTvs = async { runCatching { AtvDiscovery(ctx).search() }.getOrDefault(emptyList()) }
+                androidTvs.await() + lgTvs.await()
+            }.distinctBy { it.host }
+            _found.value = all
+            return all
+        } finally {
+            runCatching { lock.release() }
+            _scanning.value = false
+        }
+    }
+
+    /**
+     * El televisor guardado no responde en su IP (el router le dio otra): lo buscamos
+     * en la red por su identidad y, si aparece, actualizamos la IP guardada.
+     */
+    private suspend fun relocate(tv: SavedTv): SavedTv? {
+        val found = runCatching { discover() }.getOrDefault(emptyList())
+        val candidates = found.filter { it.brand == tv.brand && it.host != tv.host }
+        val others = store.all().filter { it.id != tv.id }
+
+        // 1) LG: el uuid que anuncia por SSDP no cambia nunca.
+        tv.uuid?.let { u -> candidates.firstOrNull { it.uuid == u } }?.let { return moveTo(tv, it.host) }
+
+        // 2) Android TV: la MAC está en su certificado; se lee sin emparejar ni molestar en pantalla.
+        if (tv.brand == Brand.ANDROID_TV && tv.macs.isNotEmpty()) {
+            for (c in candidates) {
+                val mac = atv.probeMac(c.host)?.let { WakeOnLan.normalizeMac(it) } ?: continue
+                if (mac in tv.macs) return moveTo(tv, c.host)
+            }
+        }
+
+        // 3) Sin dato seguro: si hay un único TV de esa marca que no es de otro guardado,
+        //    probamos con ése (al conectar se verifica la MAC).
+        val free = candidates.filter { c ->
+            (tv.uuid == null || c.uuid == null) &&
+                others.none { o -> (o.uuid != null && o.uuid == c.uuid) || o.host == c.host }
+        }
+        return free.singleOrNull()?.let { moveTo(tv, it.host) }
+    }
+
+    private fun moveTo(tv: SavedTv, host: String): SavedTv? {
+        store.claimHost(tv.id, host)
+        refreshedCurrent()
+        return store.byId(tv.id)
+    }
+
     // ------------------------------------------------------------ conexión
 
-    fun connect(host: String, name: String = host, brand: Brand, silent: Boolean = false) {
+    /** Conectar a un televisor encontrado en la búsqueda. */
+    fun connectFound(tv: FoundTv) = connect(tv.host, tv.name, tv.brand, tv.uuid)
+
+    /** Conectar por IP (búsqueda o escrita a mano). Si ya lo teníamos guardado, se reutiliza. */
+    fun connect(host: String, name: String = host, brand: Brand, uuid: String? = null) {
         val cleanHost = host.trim()
         if (cleanHost.isEmpty()) return
-        connectJob?.cancel()
-        // Cerramos la conexión de la otra marca, si la hubiera.
-        if (brand == Brand.LG) atv.disconnect() else lg.disconnect()
-        _brand.value = brand
+        val all = store.all()
+        val known = uuid?.let { u -> all.firstOrNull { it.uuid == u } }
+            ?: all.firstOrNull { it.host == cleanHost && it.brand == brand }
+        if (known != null) {
+            if (known.host != cleanHost) store.claimHost(known.id, cleanHost)
+            connectSaved(known.id, silent = false, allowRelocate = false)
+            return
+        }
+        prepare(brand)
         connectJob = viewModelScope.launch {
             try {
                 when (brand) {
                     Brand.LG -> {
-                        val key = lg.connect(cleanHost, store.clientKey(cleanHost))
-                        store.save(cleanHost, name, brand, key)
+                        val key = lg.connect(cleanHost, null)
+                        finishConnected(store.add(cleanHost, name, brand).copy(uuid = uuid), key)
                     }
                     Brand.ANDROID_TV -> {
                         try {
                             atv.connect(cleanHost)
                         } catch (e: NeedsPairingException) {
-                            if (silent) return@launch
-                            pendingName = name
+                            pending = PendingPair(null, cleanHost, name)
                             atv.startPairing(cleanHost) // el TV muestra el código
                             return@launch
                         }
-                        store.save(cleanHost, name, brand, null)
+                        finishConnected(store.add(cleanHost, name, brand), null)
                     }
                 }
-                refreshedCurrent()
-                onConnected(cleanHost)
+            } catch (e: Exception) {
+                if (e !is CancellationException) say(e.message ?: "Error al conectar")
+            }
+        }
+    }
+
+    /**
+     * Conecta a un televisor guardado. Si no responde en la IP conocida, lo busca en
+     * la red (puede haber cambiado de IP) y reintenta en la nueva.
+     */
+    fun connectSaved(id: String, silent: Boolean = false, allowRelocate: Boolean = true) {
+        val tv0 = store.byId(id) ?: return
+        store.setCurrent(id)
+        refreshedCurrent()
+        prepare(tv0.brand)
+        connectJob = viewModelScope.launch {
+            var tv = tv0
+            try {
+                var key: String? = null
+                var failure: Exception? = null
+                if (tv.host.isBlank()) {
+                    failure = TvException("Todavía no se sabe la IP de \"${tv.name}\"")
+                } else {
+                    try {
+                        key = attempt(tv)
+                    } catch (e: NeedsPairingException) {
+                        // Un Android TV ya emparejado que "no nos conoce": seguramente en esa IP hay otro equipo.
+                        if (tv.macs.isEmpty() || !allowRelocate) {
+                            if (!silent) startPairing(tv)
+                            return@launch
+                        }
+                        failure = e
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        failure = e
+                    }
+                }
+                if (failure != null) {
+                    if (!allowRelocate) throw failure
+                    if (!silent) say("Buscando \"${tv.name}\" en la red…")
+                    val oldHost = tv.host
+                    tv = relocate(tv) ?: throw TvException(
+                        "No se encontró \"${tv.name}\" en la red. ¿Está encendido y en la misma Wi-Fi?",
+                    )
+                    try {
+                        key = attempt(tv)
+                    } catch (e: NeedsPairingException) {
+                        if (!silent) startPairing(tv)
+                        return@launch
+                    }
+                    if (tv.host != oldHost) say("\"${tv.name}\" cambió de IP: ahora es ${tv.host}")
+                }
+                finishConnected(tv, key)
             } catch (e: Exception) {
                 if (!silent && e !is CancellationException) say(e.message ?: "Error al conectar")
             }
         }
     }
 
+    /** Cierra la conexión anterior y deja lista la marca que vamos a usar. */
+    private fun prepare(brand: Brand) {
+        connectJob?.cancel()
+        if (brand == Brand.LG) atv.disconnect() else lg.disconnect()
+        _brand.value = brand
+    }
+
+    /** Intenta conectar en la IP guardada. Devuelve la client-key (LG). */
+    private suspend fun attempt(tv: SavedTv): String? = when (tv.brand) {
+        Brand.LG -> lg.connect(tv.host, tv.clientKey)
+        Brand.ANDROID_TV -> {
+            atv.connect(tv.host)
+            null
+        }
+    }
+
+    private suspend fun startPairing(tv: SavedTv) {
+        pending = PendingPair(tv.id, tv.host, tv.name)
+        atv.startPairing(tv.host)
+    }
+
     /** Android TV: envía el código que aparece en la pantalla del televisor. */
     fun submitPairingCode(code: String) {
         val state = connState.value as? ConnState.WaitingForCode ?: return
+        val p = pending?.takeIf { it.host == state.host } ?: PendingPair(null, state.host, state.host)
         viewModelScope.launch {
             try {
                 atv.finishPairing(code)
-                store.save(state.host, pendingName ?: state.host, Brand.ANDROID_TV, null)
-                refreshedCurrent()
-                onConnected(state.host)
+                val tv = p.id?.let { store.byId(it) } ?: store.add(p.host, p.name, Brand.ANDROID_TV)
+                finishConnected(tv.copy(host = p.host), null)
             } catch (e: Exception) {
                 if (e !is CancellationException) say(e.message ?: "Error de emparejamiento")
             }
@@ -178,7 +307,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             is ConnState.Connected, is ConnState.Connecting,
             is ConnState.WaitingForPairing, is ConnState.WaitingForCode,
             -> Unit
-            else -> connect(saved.host, saved.name, saved.brand, silent = true)
+            else -> if (!_waking.value) connectSaved(saved.id, silent = true)
         }
     }
 
@@ -200,22 +329,20 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Cambia directamente a otro televisor guardado. */
     fun switchTo(tv: SavedTv) {
-        if (tv.host == _savedTv.value?.host && connState.value is ConnState.Connected) return
+        if (tv.id == _savedTv.value?.id && connState.value is ConnState.Connected) return
         _apps.value = emptyList()
         _inputs.value = emptyList()
-        store.setCurrent(tv.host)
-        refreshedCurrent()
-        connect(tv.host, tv.name, tv.brand)
+        connectSaved(tv.id)
     }
 
-    fun renameTv(host: String, name: String) {
-        store.rename(host, name)
+    fun renameTv(id: String, name: String) {
+        store.rename(id, name)
         refreshedCurrent()
     }
 
-    fun removeTv(host: String) {
-        if (_savedTv.value?.host == host) disconnect()
-        store.remove(host)
+    fun removeTv(id: String) {
+        if (_savedTv.value?.id == id) disconnect()
+        store.remove(id)
         refreshedCurrent()
     }
 
@@ -224,27 +351,81 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         return store.current().also { _savedTv.value = it }
     }
 
-    private suspend fun onConnected(host: String) {
-        when (_brand.value) {
+    /**
+     * Ya conectados en [tv].host: leemos la MAC del equipo para confirmar qué televisor
+     * es de verdad (la IP no alcanza) y la guardamos junto con la clave.
+     */
+    private suspend fun finishConnected(tv: SavedTv, key: String?) {
+        val host = tv.host
+        val macs: Set<String> = when (tv.brand) {
+            Brand.LG -> runCatching {
+                val info = lg.request("com.webos.service.connectionmanager/getinfo")
+                listOf("wiredInfo", "wifiInfo").mapNotNull { iface ->
+                    info.optJSONObject(iface)?.optString("macAddress")?.let { WakeOnLan.normalizeMac(it) }
+                }.toSet()
+            }.getOrDefault(emptySet())
+            Brand.ANDROID_TV -> setOfNotNull(atv.lastMac?.let { WakeOnLan.normalizeMac(it) })
+        }
+
+        val real = if (macs.isEmpty()) null else store.all().firstOrNull { s -> s.macs.any { it in macs } }
+        val target: SavedTv = when {
+            // En esa IP hay otro televisor que no teníamos guardado: lo agregamos aparte.
+            real == null && tv.macs.isNotEmpty() && macs.isNotEmpty() -> {
+                val name = _found.value.firstOrNull { it.host == host }?.name ?: "Televisor ($host)"
+                say("En $host ahora hay otro televisor: se agregó como \"$name\"")
+                store.add(host, name, tv.brand)
+            }
+            real == null || real.id == tv.id -> tv
+            // Es un televisor que ya estaba guardado (con otra IP): unimos las dos entradas.
+            tv.macs.isEmpty() && tv.uuid == null -> {
+                store.merge(keep = real.id, drop = tv.id)
+                real
+            }
+            else -> real
+        }
+        store.claimHost(target.id, host)
+        store.update(target.id) {
+            it.copy(
+                clientKey = key ?: it.clientKey,
+                mac = (it.macs + macs).joinToString(",").ifEmpty { null },
+                uuid = it.uuid ?: tv.uuid?.takeIf { target.id == tv.id },
+            )
+        }
+        store.setCurrent(target.id)
+        val saved = refreshedCurrent()
+
+        when (tv.brand) {
             Brand.LG -> {
-                // Guardamos las MAC para poder encender el TV después (Wake-on-LAN).
-                runCatching {
-                    val info = lg.request("com.webos.service.connectionmanager/getinfo")
-                    val macs = listOf("wiredInfo", "wifiInfo").mapNotNull { iface ->
-                        info.optJSONObject(iface)?.optString("macAddress")?.let { WakeOnLan.normalizeMac(it) }
-                    }
-                    if (macs.isNotEmpty()) store.saveMac(host, macs.joinToString(","))
-                }
+                if (saved?.uuid == null) learnUuid(target.id, host)
                 loadApps()
                 loadInputs()
             }
             Brand.ANDROID_TV -> {
-                atv.lastMac?.let { WakeOnLan.normalizeMac(it) }?.let { store.saveMac(host, it) }
                 _apps.value = ANDROID_TV_APPS
                 _inputs.value = emptyList()
             }
         }
-        refreshedCurrent()
+    }
+
+    /** LG: guarda el uuid que el TV anuncia en la red, para reconocerlo si cambia de IP. */
+    private fun learnUuid(id: String, host: String) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>().applicationContext
+            val wifi = ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val lock = wifi.createMulticastLock("lgremote-uuid").apply { setReferenceCounted(false) }
+            try {
+                lock.acquire()
+                val uuid = runCatching { TvDiscovery.search(2500) }.getOrDefault(emptyList())
+                    .firstOrNull { it.host == host }?.uuid ?: return@launch
+                val tv = store.byId(id) ?: return@launch
+                if (tv.host == host && tv.uuid == null) {
+                    store.update(id) { it.copy(uuid = uuid) }
+                    refreshedCurrent()
+                }
+            } finally {
+                runCatching { lock.release() }
+            }
+        }
     }
 
     // ------------------------------------------------------------ encendido
@@ -256,32 +437,45 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun powerOn(host: String? = _savedTv.value?.host) {
-        val saved = _savedTvs.value.firstOrNull { it.host == host }
-        val macs = saved?.mac?.split(",")?.filter { it.isNotBlank() }.orEmpty()
-        if (saved == null) return
+    fun powerOn(id: String? = _savedTv.value?.id) {
+        val start = _savedTvs.value.firstOrNull { it.id == id } ?: return
         if (_waking.value) return
+        connectJob?.cancel()
         viewModelScope.launch {
             _waking.value = true
-            if (saved.brand == Brand.LG) atv.disconnect() else lg.disconnect()
-            store.setCurrent(saved.host)
+            if (start.brand == Brand.LG) atv.disconnect() else lg.disconnect()
+            store.setCurrent(start.id)
             refreshedCurrent()
+            var tv = start
             try {
                 // Android TV en reposo suele seguir en la red: basta con conectar y pulsar POWER.
-                if (saved.brand == Brand.ANDROID_TV && tryConnectQuietly(saved)) {
-                    atvKey(AtvKeys.POWER)
-                    return@launch
+                if (tv.brand == Brand.ANDROID_TV) {
+                    if (tryConnectQuietly(tv)) {
+                        atvKey(AtvKeys.POWER)
+                        return@launch
+                    }
+                    relocate(tv)?.let { moved ->
+                        tv = moved
+                        if (tryConnectQuietly(tv)) {
+                            atvKey(AtvKeys.POWER)
+                            return@launch
+                        }
+                    }
                 }
+                val macs = tv.macs
                 if (macs.isEmpty()) {
                     say("Primero conéctate una vez con el TV encendido para guardar su dirección MAC")
                     return@launch
                 }
-                macs.forEach { WakeOnLan.wake(it, saved.host) }
+                // El paquete mágico va por broadcast a la MAC: llega aunque la IP haya cambiado.
+                macs.forEach { WakeOnLan.wake(it, tv.host.ifBlank { null }) }
                 say("Encendiendo el televisor…")
-                repeat(10) {
+                repeat(10) { i ->
                     delay(2500)
-                    if (tryConnectQuietly(saved)) return@launch
-                    macs.forEach { WakeOnLan.wake(it, saved.host) }
+                    if (tryConnectQuietly(tv)) return@launch
+                    // Si no aparece en su IP, puede que el router le haya dado otra: lo buscamos.
+                    if (i == 3 || i == 7) relocate(tv)?.let { tv = it }
+                    macs.forEach { WakeOnLan.wake(it, tv.host.ifBlank { null }) }
                 }
                 say("El televisor no respondió. Activa el encendido por red (Wi-Fi) en su configuración.")
             } finally {
@@ -290,18 +484,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun tryConnectQuietly(saved: SavedTv): Boolean {
-        _brand.value = saved.brand
+    private suspend fun tryConnectQuietly(tv: SavedTv): Boolean {
+        _brand.value = tv.brand
         if (connState.value is ConnState.Connected) return true
+        if (tv.host.isBlank()) return false
         return runCatching {
-            when (saved.brand) {
-                Brand.LG -> {
-                    val key = lg.connect(saved.host, store.clientKey(saved.host))
-                    store.save(saved.host, saved.name, saved.brand, key)
-                }
-                Brand.ANDROID_TV -> atv.connect(saved.host)
-            }
-            onConnected(saved.host)
+            val key = attempt(tv)
+            finishConnected(tv, key)
         }.isSuccess
     }
 

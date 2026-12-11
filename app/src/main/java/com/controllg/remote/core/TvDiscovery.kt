@@ -15,7 +15,11 @@ import java.net.URL
 
 enum class Brand { LG, ANDROID_TV }
 
-data class FoundTv(val host: String, val name: String, val brand: Brand = Brand.LG)
+/**
+ * Televisor encontrado en la red. [uuid]: identificador fijo que anuncia el TV
+ * (LG: el "uuid:" del USN de SSDP); sirve para reconocerlo aunque cambie de IP.
+ */
+data class FoundTv(val host: String, val name: String, val brand: Brand = Brand.LG, val uuid: String? = null)
 
 /** Busca televisores LG webOS en la red local mediante SSDP (UPnP). */
 object TvDiscovery {
@@ -29,6 +33,7 @@ object TvDiscovery {
 
     suspend fun search(timeoutMs: Int = 3500): List<FoundTv> = withContext(Dispatchers.IO) {
         val found = linkedMapOf<String, String?>() // host -> LOCATION
+        val uuids = mutableMapOf<String, String>() // host -> uuid
         DatagramSocket(null).use { socket ->
             socket.reuseAddress = true
             socket.bind(InetSocketAddress(0))
@@ -67,15 +72,27 @@ object TvDiscovery {
                 if (!isLg) continue
                 val host = packet.address.hostAddress ?: continue
                 if (host !in found || found[host] == null) found[host] = headers["location"]
+                // Sólo el uuid del servicio webOS: el de DIAL puede ser otro dispositivo lógico.
+                if (headers["st"]?.contains("webos-second-screen", true) == true ||
+                    headers["usn"]?.contains("webos-second-screen", true) == true
+                ) {
+                    uuidFromUsn(headers["usn"])?.let { uuids[host] = it }
+                }
             }
         }
 
         coroutineScope {
             found.map { (host, location) ->
-                async { FoundTv(host, location?.let { fetchFriendlyName(it) } ?: "LG TV ($host)") }
+                async {
+                    FoundTv(host, location?.let { fetchFriendlyName(it) } ?: "LG TV ($host)", Brand.LG, uuids[host])
+                }
             }.awaitAll()
         }
     }
+
+    /** "uuid:1234-abcd::urn:lge-com:..." -> "1234-abcd" */
+    fun uuidFromUsn(usn: String?): String? =
+        usn?.substringAfter("uuid:", "")?.substringBefore("::")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
     private fun parseHeaders(text: String): Map<String, String> =
         text.split("\r\n", "\n").mapNotNull { line ->

@@ -254,6 +254,19 @@ class AndroidTvClient(
         }
     }
 
+    /**
+     * Lee la MAC del televisor en [host] sin emparejar ni mostrar nada en pantalla:
+     * abre TLS al puerto de emparejamiento, mira el certificado del TV y cierra.
+     * Sirve para reconocer un TV guardado cuando cambió de IP.
+     */
+    suspend fun probeMac(host: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            openTls(host, pairPort).use { socket ->
+                macFromCertificate(socket.session.peerCertificates.firstOrNull() as? X509Certificate)
+            }
+        }.getOrNull()
+    }
+
     // ------------------------------------------------------------------ emparejamiento
 
     /** Inicia el emparejamiento: al terminar, el TV muestra un código de 6 caracteres. */

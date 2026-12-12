@@ -54,7 +54,16 @@ App nativa (Kotlin + Jetpack Compose) que controla por Wi-Fi, en la misma red lo
   *Mobile TV On*). Conéctate al menos una vez con el TV encendido para que la
   app guarde su dirección MAC.
 - Si el TV no aparece en la búsqueda, ver su IP en *Configuración > General > Red*.
-  Conviene fijar esa IP en el router (reserva DHCP).
+- **No hace falta fijar la IP en el router.** La app identifica cada televisor por su
+  dirección MAC (y, en los LG, por el UUID que anuncia en la red), no por la IP.
+  Si el router le da otra IP (por ejemplo, después de reiniciarse), la app lo busca
+  sola en la red, lo reconoce y actualiza la IP guardada:
+  - LG: por el UUID de SSDP y, al conectar, se confirma con la MAC (`connectionmanager/getinfo`).
+  - Android TV / TCL: por la MAC que figura en el certificado del TV (se lee sin emparejar
+    y sin mostrar nada en pantalla).
+  - El encendido (Wake-on-LAN) usa la MAC por broadcast, así que funciona aunque la IP haya cambiado.
+  - Si un TV ya guardado se vuelve a agregar desde la búsqueda, se une con el existente
+    (no queda duplicado).
 
 ## Detalles técnicos
 - Protocolo SSAP de webOS por WebSocket: `wss://IP:3001` (firmware actual) con

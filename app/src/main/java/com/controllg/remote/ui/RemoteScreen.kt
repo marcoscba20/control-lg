@@ -102,10 +102,10 @@ fun RemoteScreen(
     vm: RemoteViewModel,
     brand: Brand,
     tvName: String,
-    currentHost: String?,
+    currentId: String?,
     savedTvs: List<SavedTv>,
     onSwitch: (SavedTv) -> Unit,
-    onRename: (host: String, name: String) -> Unit,
+    onRename: (id: String, name: String) -> Unit,
     apps: List<TvApp>,
     inputs: List<TvInput>,
     snackbar: SnackbarHostState,
@@ -117,10 +117,10 @@ fun RemoteScreen(
     var menu by remember { mutableStateOf(false) }
     var tvMenu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
-    val current = savedTvs.firstOrNull { it.host == currentHost }
+    val current = savedTvs.firstOrNull { it.id == currentId }
 
     if (renaming && current != null) {
-        RenameDialog(current, onDismiss = { renaming = false }, onSave = { onRename(current.host, it); renaming = false })
+        RenameDialog(current, onDismiss = { renaming = false }, onSave = { onRename(current.id, it); renaming = false })
     }
 
     Scaffold(
@@ -156,9 +156,9 @@ fun RemoteScreen(
                                     },
                                     leadingIcon = {
                                         Icon(
-                                            if (tv.host == currentHost) Icons.Default.CheckCircle else Icons.Default.Tv,
+                                            if (tv.id == currentId) Icons.Default.CheckCircle else Icons.Default.Tv,
                                             null,
-                                            tint = if (tv.host == currentHost) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = if (tv.id == currentId) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     },
                                     onClick = { tvMenu = false; onSwitch(tv) },
